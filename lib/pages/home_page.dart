@@ -26,6 +26,7 @@ import 'package:horopic/utils/global.dart';
 import 'package:horopic/utils/uploader.dart';
 import 'package:horopic/pages/upload_helper/home_page_uploadlist.dart';
 import 'package:horopic/pages/upload_helper/upload_utils.dart';
+import 'package:horopic/pages/upload_helper/upload_queue_toolbar.dart';
 import 'package:horopic/pages/upload_helper/upload_status.dart';
 import 'package:horopic/utils/image_compressor.dart';
 
@@ -126,6 +127,7 @@ class HomePageState extends State<HomePage> with AutomaticKeepAliveClientMixin<H
   }
 
   clearAllList() {
+    uploadManager.clearAll();
     setState(() {
       uploadList.clear();
       uploadPathList.clear();
@@ -135,6 +137,30 @@ class HomePageState extends State<HomePage> with AutomaticKeepAliveClientMixin<H
       Global.imagesFileList.clear();
       Global.imageFile = null;
       Global.imageOriginalFile = null;
+    });
+  }
+
+  /// 按状态移除上传项（同步清理列表与缓存）
+  void _removeTasksWithStatus(Set<UploadStatus> statuses) {
+    Set<String> removedNames = uploadManager.removeTasksWithStatuses(statuses);
+    if (removedNames.isEmpty) {
+      showToastWithContext(context, '没有可清除的项目');
+      return;
+    }
+    setState(() {
+      for (int i = uploadList.length - 1; i >= 0; i--) {
+        String fileName = uploadList[i][1];
+        if (removedNames.contains(fileName)) {
+          uploadList.removeAt(i);
+          if (i < uploadPathList.length) {
+            uploadPathList.removeAt(i);
+          }
+          if (i < uploadFileNameList.length) {
+            uploadFileNameList.removeAt(i);
+          }
+          uploadedLinks.remove(fileName);
+        }
+      }
     });
   }
 
@@ -217,75 +243,45 @@ class HomePageState extends State<HomePage> with AutomaticKeepAliveClientMixin<H
         height: 5,
         color: Colors.transparent,
       ),
-      Container(
-        margin: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(12.0),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.grey.withValues(alpha: 0.2),
-              spreadRadius: 1,
-              blurRadius: 4,
-              offset: const Offset(0, 2),
-            ),
-          ],
-        ),
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 8.0, horizontal: 4.0),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                children: [
-                  Flexible(
-                    child: _actionButton(
-                        icon: Icons.play_arrow,
-                        label: "开始",
-                        onPressed: () async {
-                          await uploadManager.addBatchUploads(uploadPathList, uploadFileNameList);
-                          _handleBatchUploadCompletion(uploadPathList, uploadFileNameList);
-                          setState(() {});
-                        }),
-                  ),
-                  Flexible(
-                    child: _actionButton(
-                        icon: Icons.cancel,
-                        label: "取消",
-                        onPressed: () async {
-                          await uploadManager.cancelBatchUploads(uploadPathList, uploadFileNameList);
-                        }),
-                  ),
-                  Flexible(
-                    child: _actionButton(
-                        icon: Icons.delete_sweep,
-                        label: "清空",
-                        onPressed: () async {
-                          await clearAllList();
-                          setState(() {});
-                        }),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
+      UploadQueueToolbar(
+        tasks: uploadFileNameList.map((name) => uploadManager.getUpload(name)).toList(),
+        onStartAll: () async {
+          await uploadManager.addBatchUploads(uploadPathList, uploadFileNameList);
+          _handleBatchUploadCompletion(uploadPathList, uploadFileNameList);
+          if (mounted) setState(() {});
+        },
+        onPauseAll: () async {
+          await uploadManager.pauseAllActive();
+          if (mounted) setState(() {});
+        },
+        onResumeAll: () async {
+          await uploadManager.resumeAllPaused();
+          if (mounted) setState(() {});
+        },
+        onCancelAll: () async {
+          await uploadManager.cancelAllActive();
+          if (mounted) setState(() {});
+        },
+        onRetryFailed: () async {
+          await uploadManager.retryAllFailed();
+          _handleBatchUploadCompletion(uploadPathList, uploadFileNameList);
+          if (mounted) setState(() {});
+        },
+        onClearCompleted: () {
+          _removeTasksWithStatus({UploadStatus.completed});
+        },
+        onClearFailed: () {
+          _removeTasksWithStatus({UploadStatus.failed, UploadStatus.canceled});
+        },
+        onClearAll: () async {
+          await clearAllList();
+          if (mounted) setState(() {});
+        },
       ),
     ];
     list2.addAll(list);
 
     return list2;
-  }
-
-  Widget _actionButton({required IconData icon, required String label, required Function() onPressed}) {
-    return TextButton.icon(
-      onPressed: onPressed,
-      icon: Icon(icon, color: Theme.of(context).primaryColor, size: 18),
-      label: Text(
-        label,
-        style: TextStyle(color: Theme.of(context).primaryColor, fontWeight: FontWeight.bold),
-      ),
-    );
   }
 
   _imageFromCamera() async {

@@ -11,6 +11,8 @@ import 'package:fluro/fluro.dart';
 import 'package:flutter/services.dart';
 import 'package:pull_to_refresh/pull_to_refresh.dart';
 import 'package:msh_checkbox/msh_checkbox.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
 
 import 'package:horopic/widgets/load_state_change.dart';
 import 'package:horopic/album/album_sql.dart';
@@ -307,7 +309,7 @@ class UploadedImagesState extends State<UploadedImages> with AutomaticKeepAliveC
                     titleText(
                       '${nameToPara[Global.defaultShowedPBhost]}相册',
                     ),
-                    if (selectedImagesBoolList.contains(true) && !_isSearchMode)
+                    if (selectedImagesBoolList.contains(true))
                       Text(
                         '已选择 ${selectedImagesBoolList.where((selected) => selected).length} 项',
                         style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.white70),
@@ -453,12 +455,20 @@ class UploadedImagesState extends State<UploadedImages> with AutomaticKeepAliveC
                   onConfirm: () async {
                     try {
                       List<int> toDelete = [];
-                      for (int i = 0; i < _loadedImagesCount; i++) {
+                      int max = _loadedImagesCount < selectedImagesBoolList.length
+                          ? _loadedImagesCount
+                          : selectedImagesBoolList.length;
+                      for (int i = 0; i < max; i++) {
                         if (selectedImagesBoolList[i]) {
                           toDelete.add(i);
                         }
                       }
-                      await removeAllImages(toDelete);
+                      bool result = await removeAllImages(toDelete);
+                      if (result && _isSearchMode) {
+                        // 搜索模式下删除后，快照列表可能已过期，退出搜索并从数据库重新加载
+                        _searchExit();
+                        await _onRefresh();
+                      }
                       showToast('删除完成');
                     } catch (e) {
                       flogErr(e, {}, 'UploadedImagesState', 'build_delete_button');
@@ -548,31 +558,34 @@ class UploadedImagesState extends State<UploadedImages> with AutomaticKeepAliveC
                                         child: _buildImageWidget(index),
                                       ),
                                     ),
-                                    if (!_isSearchMode)
-                                      Positioned(
-                                        right: 4,
-                                        top: 4,
-                                        child: Container(
-                                          decoration: const BoxDecoration(
-                                              borderRadius: BorderRadius.all(Radius.circular(35)),
-                                              color: Color.fromARGB(255, 199, 208, 216)),
-                                          padding: const EdgeInsets.fromLTRB(5, 5, 5, 5),
-                                          child: MSHCheckbox(
-                                            colorConfig: MSHColorConfig.fromCheckedUncheckedDisabled(
-                                                checkedColor: Colors.blue,
-                                                uncheckedColor: Colors.blue,
-                                                disabledColor: Colors.grey),
-                                            size: 20,
-                                            value: selectedImagesBoolList[index],
-                                            style: MSHCheckboxStyle.fillScaleCheck,
-                                            onChanged: (bool selected) {
-                                              setState(() {
+                                    Positioned(
+                                      right: 4,
+                                      top: 4,
+                                      child: Container(
+                                        decoration: const BoxDecoration(
+                                            borderRadius: BorderRadius.all(Radius.circular(35)),
+                                            color: Color.fromARGB(255, 199, 208, 216)),
+                                        padding: const EdgeInsets.fromLTRB(5, 5, 5, 5),
+                                        child: MSHCheckbox(
+                                          colorConfig: MSHColorConfig.fromCheckedUncheckedDisabled(
+                                              checkedColor: Colors.blue,
+                                              uncheckedColor: Colors.blue,
+                                              disabledColor: Colors.grey),
+                                          size: 20,
+                                          value: index < selectedImagesBoolList.length
+                                              ? selectedImagesBoolList[index]
+                                              : false,
+                                          style: MSHCheckboxStyle.fillScaleCheck,
+                                          onChanged: (bool selected) {
+                                            setState(() {
+                                              if (index < selectedImagesBoolList.length) {
                                                 selectedImagesBoolList[index] = selected;
-                                              });
-                                            },
-                                          ),
+                                              }
+                                            });
+                                          },
                                         ),
                                       ),
+                                    ),
                                   ],
                                 ),
                               );
@@ -649,41 +662,22 @@ class UploadedImagesState extends State<UploadedImages> with AutomaticKeepAliveC
                     ActionButton(
                       icon: Icons.copy,
                       label: '复制',
-                      color: _isSearchMode
-                          ? Colors.grey
-                          : (selectedImagesBoolList.contains(true)
-                              ? const Color.fromARGB(255, 232, 177, 241)
-                              : Colors.grey),
+                      color: selectedImagesBoolList.contains(true)
+                          ? const Color.fromARGB(255, 232, 177, 241)
+                          : Colors.grey,
                       onPressed: () async {
-                        if (_isSearchMode) {
-                          showToastWithContext(context, "请先退出搜索");
-                          return;
-                        }
                         if (!selectedImagesBoolList.contains(true)) {
                           showToastWithContext(context, "请先选择图片");
                           return;
                         }
-
-                        List<String> multiUrls = [];
-                        for (int i = 0; i < _loadedImagesCount; i++) {
-                          if (selectedImagesBoolList[i]) {
-                            String finalFormatedurl = getFormatedUrl(imageUrlList[i], imageFileNameList[i]);
-                            multiUrls.add(finalFormatedurl);
-                          }
-                        }
-                        await Clipboard.setData(ClipboardData(text: multiUrls.join('\n')));
-                        showToast('已复制全部链接');
+                        await _batchCopyWithFormatDialog(context);
                       },
                     ),
                     ActionButton(
                       icon: selectedImagesBoolList.contains(true) ? Icons.deselect : Icons.select_all,
-                      label: _isSearchMode ? '搜索中' : (selectedImagesBoolList.contains(true) ? '取消' : '全选'),
-                      color: _isSearchMode ? Colors.grey : const Color.fromARGB(255, 248, 196, 237),
+                      label: selectedImagesBoolList.contains(true) ? '取消' : '全选',
+                      color: const Color.fromARGB(255, 248, 196, 237),
                       onPressed: () {
-                        if (_isSearchMode) {
-                          showToastWithContext(context, "请先退出搜索");
-                          return;
-                        }
                         if (imageUrlList.isEmpty) {
                           showToastWithContext(context, '相册为空');
                           return;
@@ -710,6 +704,152 @@ class UploadedImagesState extends State<UploadedImages> with AutomaticKeepAliveC
     await Clipboard.setData(
         ClipboardData(text: linkGeneratorMap[format]!(imageUrlList[index], imageFileNameList[index])));
     showToast('链接已复制');
+  }
+
+  /// 当前选中项的索引列表
+  List<int> _selectedIndexes() {
+    List<int> indexes = [];
+    int max = _loadedImagesCount < selectedImagesBoolList.length ? _loadedImagesCount : selectedImagesBoolList.length;
+    for (int i = 0; i < max; i++) {
+      if (selectedImagesBoolList[i]) {
+        indexes.add(i);
+      }
+    }
+    return indexes;
+  }
+
+  /// 按指定格式生成选中项的链接列表
+  List<String> _selectedFormattedLinks(String format) {
+    List<String> links = [];
+    for (int index in _selectedIndexes()) {
+      if (index < imageUrlList.length && index < imageFileNameList.length) {
+        if (linkGeneratorMap.containsKey(format)) {
+          links.add(linkGeneratorMap[format]!(imageUrlList[index], imageFileNameList[index]).toString());
+        } else {
+          links.add(imageUrlList[index].toString());
+        }
+      }
+    }
+    return links;
+  }
+
+  /// 批量复制/导出：可选链接格式
+  Future<void> _batchCopyWithFormatDialog(BuildContext context) async {
+    int selectedCount = _selectedIndexes().length;
+    if (selectedCount == 0) {
+      showToastWithContext(context, "请先选择图片");
+      return;
+    }
+    await showDialog(
+      barrierDismissible: true,
+      context: context,
+      builder: (dialogContext) {
+        return SimpleDialog(
+          title: Text(
+            '已选择 $selectedCount 项\n选择链接格式',
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontWeight: FontWeight.bold),
+          ),
+          children: [
+            ...pasteFormatsList.asMap().entries.map((entry) {
+              int index = entry.key;
+              String format = entry.value;
+              return SimpleDialogOption(
+                child: Text(
+                  pasteFormatNamesList[index],
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: Global.defaultLKformat == format
+                        ? Theme.of(dialogContext).colorScheme.primary
+                        : Theme.of(dialogContext).colorScheme.onSurface,
+                    fontWeight: Global.defaultLKformat == format ? FontWeight.bold : FontWeight.normal,
+                  ),
+                ),
+                onPressed: () async {
+                  List<String> links = _selectedFormattedLinks(format);
+                  Navigator.pop(dialogContext);
+                  await Clipboard.setData(ClipboardData(text: links.join('\n')));
+                  showToast('已复制 ${links.length} 条链接');
+                },
+              );
+            }),
+            const Divider(height: 1),
+            SimpleDialogOption(
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(Icons.save_alt, size: 20, color: Theme.of(dialogContext).colorScheme.primary),
+                  const SizedBox(width: 8),
+                  Text('导出为文本文件',
+                      style: TextStyle(
+                          color: Theme.of(dialogContext).colorScheme.primary, fontWeight: FontWeight.w500)),
+                ],
+              ),
+              onPressed: () async {
+                Navigator.pop(dialogContext);
+                await _exportSelectedLinks();
+              },
+            ),
+            SimpleDialogOption(
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(Icons.share_outlined, size: 20, color: Theme.of(dialogContext).colorScheme.primary),
+                  const SizedBox(width: 8),
+                  Text('分享链接文本',
+                      style: TextStyle(
+                          color: Theme.of(dialogContext).colorScheme.primary, fontWeight: FontWeight.w500)),
+                ],
+              ),
+              onPressed: () async {
+                Navigator.pop(dialogContext);
+                await _shareSelectedLinks();
+              },
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  /// 将选中项链接导出为 txt 文件
+  Future<void> _exportSelectedLinks() async {
+    try {
+      List<String> links = _selectedFormattedLinks(Global.defaultLKformat);
+      if (links.isEmpty) {
+        showToast('没有可导出的链接');
+        return;
+      }
+      Directory dir = await getApplicationDocumentsDirectory();
+      String timeStamp = DateTime.now().millisecondsSinceEpoch.toString();
+      File file = File('${dir.path}/pichoro_links_$timeStamp.txt');
+      await file.writeAsString(links.join('\n'));
+      if (mounted) {
+        showToastWithContext(context, '已导出 ${links.length} 条链接\n${file.path}');
+      }
+    } catch (e) {
+      flogErr(e, {}, 'UploadedImagesState', '_exportSelectedLinks');
+      if (mounted) {
+        showToastWithContext(context, '导出失败');
+      }
+    }
+  }
+
+  /// 分享选中项链接文本
+  Future<void> _shareSelectedLinks() async {
+    try {
+      List<String> links = _selectedFormattedLinks(Global.defaultLKformat);
+      if (links.isEmpty) {
+        showToast('没有可分享的链接');
+        return;
+      }
+      await Share.share(links.join('\n'));
+    } catch (e) {
+      flogErr(e, {}, 'UploadedImagesState', '_shareSelectedLinks');
+      if (mounted) {
+        showToastWithContext(context, '分享失败');
+      }
+    }
   }
 
   handleOnLongPress(BuildContext context, double dx, double dy, int index) {

@@ -425,12 +425,16 @@ class UploadManager {
           },
           'UploadTask',
           'start');
-      var task = getUpload(fileName)!;
-      if (task.status.value != UploadStatus.canceled && task.status.value != UploadStatus.completed) {
+      var task = getUpload(fileName);
+      if (task != null &&
+          task.status.value != UploadStatus.canceled &&
+          task.status.value != UploadStatus.completed) {
         setStatus(task, UploadStatus.failed);
       }
     }
-    runningTasks--;
+    if (runningTasks > 0) {
+      runningTasks--;
+    }
     if (_queue.isNotEmpty) {
       _startExecution();
     }
@@ -517,7 +521,8 @@ class UploadManager {
 
   Future<void> removeUpload(String path, String fileName) async {
     await cancelUpload(path, fileName);
-    _cache.remove(path);
+    _queue.remove(_cache[fileName]?.request);
+    _cache.remove(fileName);
   }
 
   Future<UploadStatus> whenUploadComplete(String path, String fileName,
@@ -532,7 +537,7 @@ class UploadManager {
   }
 
   List<UploadTask> getALlUpload() {
-    return _cache.values as List<UploadTask>;
+    return _cache.values.toList();
   }
 
   Future<void> addBatchUploads(List<String> paths, List<String> names) async {
@@ -561,6 +566,78 @@ class UploadManager {
     for (var i = 0; i < paths.length; i++) {
       await resumeUpload(paths[i], names[i]);
     }
+  }
+
+  /// 暂停所有正在上传或排队中的任务（不会影响已完成/失败任务）
+  Future<void> pauseAllActive() async {
+    final List<UploadTask> snapshot = List<UploadTask>.from(_cache.values);
+    for (final task in snapshot) {
+      if (task.status.value == UploadStatus.uploading || task.status.value == UploadStatus.queued) {
+        await pauseUpload(task.request.path, task.request.name);
+      }
+    }
+  }
+
+  /// 继续所有已暂停的任务
+  Future<void> resumeAllPaused() async {
+    final List<UploadTask> snapshot = List<UploadTask>.from(_cache.values);
+    for (final task in snapshot) {
+      if (task.status.value == UploadStatus.paused) {
+        task.progress.value = 0.0;
+        await resumeUpload(task.request.path, task.request.name);
+      }
+    }
+    _startExecution();
+  }
+
+  /// 取消所有未完成的任务（保留已完成任务的链接信息）
+  Future<void> cancelAllActive() async {
+    final List<UploadTask> snapshot = List<UploadTask>.from(_cache.values);
+    for (final task in snapshot) {
+      if (task.status.value == UploadStatus.uploading || task.status.value == UploadStatus.queued) {
+        await cancelUpload(task.request.path, task.request.name);
+      }
+    }
+  }
+
+  /// 重试所有失败或已取消的任务
+  Future<void> retryAllFailed() async {
+    final List<UploadTask> snapshot = List<UploadTask>.from(_cache.values);
+    for (final task in snapshot) {
+      if (task.status.value == UploadStatus.failed || task.status.value == UploadStatus.canceled) {
+        task.progress.value = 0.0;
+        await _addUploadRequest(UploadRequest(task.request.path, task.request.name));
+      }
+    }
+    _startExecution();
+  }
+
+  /// 移除指定状态的任务（包括缓存与队列），返回被移除的任务名集合
+  Set<String> removeTasksWithStatuses(Set<UploadStatus> statuses) {
+    final Set<String> removed = <String>{};
+    final List<String> keys = List<String>.from(_cache.keys);
+    for (final key in keys) {
+      final task = _cache[key];
+      if (task != null && statuses.contains(task.status.value)) {
+        _queue.remove(task.request);
+        task.request.cancelToken.cancel();
+        _cache.remove(key);
+        removed.add(key);
+      }
+    }
+    return removed;
+  }
+
+  /// 清空全部任务并取消后台传输
+  void clearAll() {
+    for (final task in _cache.values) {
+      _queue.remove(task.request);
+      task.request.cancelToken.cancel();
+    }
+    _cache.clear();
+    _queue.clear();
+    // 重置并发计数器，避免清空后新任务无法被调度
+    runningTasks = 0;
   }
 
   ValueNotifier<double> getBatchUploadProgress(List<String> paths, List<String> names) {
